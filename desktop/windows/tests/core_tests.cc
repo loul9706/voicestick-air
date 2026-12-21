@@ -6,6 +6,7 @@
 #include "ble_protocol.h"
 #include "byte_utils.h"
 #include "firmware_manifest.h"
+#include "ota_network.h"
 #include "release_update.h"
 #include "ogg_opus_muxer.h"
 #include "openai_realtime_protocol.h"
@@ -467,6 +468,18 @@ void TestSavedWifiProfiles() {
     assert(!wifi_profiles_valid(&profiles));
     profiles.count = WIFI_PROFILE_LIMIT + 1;
     assert(!wifi_profiles_valid(&profiles));
+}
+
+void TestOtaSubnet() {
+    constexpr auto stick = 0xc0a80328u; // 192.168.3.40
+    static_assert(OtaSubnetMatches(0xc0a80375u, stick, 24));
+    static_assert(!OtaSubnetMatches(0x0ab8ec74u, stick, 24)); // virtual LAN
+    static_assert(!OtaSubnetMatches(0xc0a80475u, stick, 24));
+    static_assert(OtaSubnetMatches(0xc0a80275u, stick, 23));
+    static_assert(!OtaSubnetMatches(0xc0a803efu, stick, 25));
+    static_assert(!OtaSubnetMatches(stick, stick, 24));
+    static_assert(!OtaSubnetMatches(0xc0a80375u, stick, 0));
+    static_assert(!OtaSubnetMatches(0xc0a80375u, stick, 255));
 }
 
 void TestWifiControlMessagesV2() {
@@ -1654,6 +1667,7 @@ int main() {
     TestDeviceIds();
     TestBatteryAndControlEventsV2();
     TestSavedWifiProfiles();
+    TestOtaSubnet();
     TestWifiControlMessagesV2();
     TestStreamFramesAndShakeDetector();
     TestOggMuxer();

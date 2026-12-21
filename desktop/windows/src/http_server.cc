@@ -1,4 +1,5 @@
 #include "http_server.h"
+#include "ota_network.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -27,54 +28,11 @@ std::string RandomToken() {
     return token;
 }
 
-// Returns a usable (non-loopback, non-link-local) IPv4 address for the
-// adapter, or false when it has none.
-bool AdapterIpv4(const IP_ADAPTER_ADDRESSES* adapter, std::string* ip) {
-    for (auto* unicast = adapter->FirstUnicastAddress; unicast; unicast = unicast->Next) {
-        if (!unicast->Address.lpSockaddr) continue;
-        if (unicast->Address.lpSockaddr->sa_family != AF_INET) continue;
-        auto* sin = reinterpret_cast<sockaddr_in*>(unicast->Address.lpSockaddr);
-        const std::uint32_t host_ip = ntohl(sin->sin_addr.s_addr);
-        if ((host_ip >> 24) == 127) continue;                 // loopback
-        if ((host_ip >> 16) == 0xA9FE) continue;              // 169.254.0.0/16 link-local
-        if ((host_ip & 0xFFFE0000u) == 0xC6120000u) continue;  // 198.18.0.0/15 (VPN fake-ip)
-        if ((host_ip & 0xFFC00000u) == 0x64400000u) continue;  // 100.64.0.0/10 (CGNAT/VPN)
-        char text[INET_ADDRSTRLEN] = {0};
-        if (inet_ntop(AF_INET, &sin->sin_addr, text, sizeof(text))) {
-            *ip = text;
-            return true;
-        }
-    }
-    return false;
-}
-
-// True when the adapter has a real IPv4 default gateway (excludes Hyper-V /
-// VirtualBox / VMware host-only adapters, which have no default gateway).
-bool HasIpv4Gateway(const IP_ADAPTER_ADDRESSES* adapter) {
-    for (auto* gw = adapter->FirstGatewayAddress; gw; gw = gw->Next) {
-        if (!gw->Address.lpSockaddr) continue;
-        if (gw->Address.lpSockaddr->sa_family != AF_INET) continue;
-        auto* sin = reinterpret_cast<sockaddr_in*>(gw->Address.lpSockaddr);
-        const std::uint32_t host_ip = ntohl(sin->sin_addr.s_addr);
-        if (host_ip == 0 || (host_ip >> 16) == 0xA9FE) continue;
-        return true;
-    }
-    return false;
-}
-
-bool IsPrivateIpv4(const std::string& ip) {
-    unsigned a = 0, b = 0, c = 0, d = 0;
-    if (std::sscanf(ip.c_str(), "%u.%u.%u.%u", &a, &b, &c, &d) != 4) return false;
-    if (a == 10) return true;                          // 10.0.0.0/8
-    if (a == 192 && b == 168) return true;             // 192.168.0.0/16
-    if (a == 172 && b >= 16 && b <= 31) return true;   // 172.16.0.0/12
-    return false;
-}
-
-bool FindLocalIpv4(std::string* ip) {
+bool FindLocalIpv4(const std::string& device_ip, in_addr* local) {
+    in_addr device{};
+    if (inet_pton(AF_INET, device_ip.c_str(), &device) != 1) return false;
     ULONG size = 0;
-    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER |
-                       GAA_FLAG_INCLUDE_GATEWAYS;
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     if (GetAdaptersAddresses(AF_INET, flags, nullptr, nullptr, &size) != ERROR_BUFFER_OVERFLOW) {
         return false;
     }
@@ -84,35 +42,26 @@ bool FindLocalIpv4(std::string* ip) {
         return false;
     }
 
-    auto usable = [](const IP_ADAPTER_ADDRESSES* a) {
-        if (a->OperStatus != IfOperStatusUp) return false;
-        if (a->IfType == IF_TYPE_SOFTWARE_LOOPBACK) return false;
-        if (a->IfType == IF_TYPE_TUNNEL) return false;   // VPN / Clash TUN
-        if (a->IfType == IF_TYPE_PPP) return false;      // PPP/VPN dial-up
-        return true;
-    };
-    std::string cand;
-    // 1) Up + real gateway + private LAN address (the ideal case).
+    // A virtual Ethernet adapter can also have a private address and a gateway.
+    // Match the Stick's actual subnet, then prefer the lower interface metric.
+    unsigned best_prefix = 0;
+    ULONG best_metric = 0;
     for (auto* a = addresses; a; a = a->Next) {
-        if (!usable(a) || !HasIpv4Gateway(a)) continue;
-        if (AdapterIpv4(a, &cand) && IsPrivateIpv4(cand)) { *ip = cand; return true; }
+        if (a->OperStatus != IfOperStatusUp || a->IfType == IF_TYPE_SOFTWARE_LOOPBACK ||
+            a->IfType == IF_TYPE_TUNNEL || a->IfType == IF_TYPE_PPP) continue;
+        for (auto* u = a->FirstUnicastAddress; u; u = u->Next) {
+            if (!u->Address.lpSockaddr || u->Address.lpSockaddr->sa_family != AF_INET ||
+                u->DadState != IpDadStatePreferred) continue;
+            const auto addr = reinterpret_cast<const sockaddr_in*>(u->Address.lpSockaddr)->sin_addr;
+            const unsigned prefix = u->OnLinkPrefixLength;
+            if (!OtaSubnetMatches(ntohl(addr.s_addr), ntohl(device.s_addr), prefix)) continue;
+            if (prefix < best_prefix || (prefix == best_prefix && a->Ipv4Metric >= best_metric)) continue;
+            *local = addr;
+            best_prefix = prefix;
+            best_metric = a->Ipv4Metric;
+        }
     }
-    // 2) Up + real gateway (any address).
-    for (auto* a = addresses; a; a = a->Next) {
-        if (!usable(a) || !HasIpv4Gateway(a)) continue;
-        if (AdapterIpv4(a, &cand)) { *ip = cand; return true; }
-    }
-    // 3) Up + private LAN address (no gateway reported).
-    for (auto* a = addresses; a; a = a->Next) {
-        if (!usable(a)) continue;
-        if (AdapterIpv4(a, &cand) && IsPrivateIpv4(cand)) { *ip = cand; return true; }
-    }
-    // 4) Any usable address.
-    for (auto* a = addresses; a; a = a->Next) {
-        if (!usable(a)) continue;
-        if (AdapterIpv4(a, &cand)) { *ip = cand; return true; }
-    }
-    return false;
+    return best_prefix != 0;
 }
 
 bool ReadFileBytes(const std::wstring& path, std::vector<unsigned char>* out, std::string* error) {
@@ -154,7 +103,7 @@ bool SendAll(SOCKET socket, const char* data, std::size_t size) {
 
 LocalHttpServer::~LocalHttpServer() { Stop(); }
 
-bool LocalHttpServer::Start(const std::wstring& file_path, std::string* url, std::string* error) {
+bool LocalHttpServer::Start(const std::wstring& file_path, const std::string& device_ip, std::string* url, std::string* error) {
     Stop();
     if (!ReadFileBytes(file_path, &file_bytes_, error)) return false;
 
@@ -175,7 +124,15 @@ bool LocalHttpServer::Start(const std::wstring& file_path, std::string* url, std
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    char local_ip[INET_ADDRSTRLEN]{};
+    if (!FindLocalIpv4(device_ip, &addr.sin_addr) ||
+        !inet_ntop(AF_INET, &addr.sin_addr, local_ip, sizeof(local_ip))) {
+        if (error) *error = "电脑没有与设备 IP（" + device_ip + "）同网段的可用地址。请连接同一局域网或改用蓝牙更新。";
+        closesocket(listener);
+        WSACleanup();
+        wsa_started_ = false;
+        return false;
+    }
     addr.sin_port = 0;
     if (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
         if (error) *error = "无法绑定网络端口。";
@@ -203,20 +160,11 @@ bool LocalHttpServer::Start(const std::wstring& file_path, std::string* url, std
     }
     const int port = ntohs(bound.sin_port);
 
-    std::string local_ip;
-    if (!FindLocalIpv4(&local_ip)) {
-        if (error) *error = "未找到可用的局域网 IPv4 地址。";
-        closesocket(listener);
-        WSACleanup();
-        wsa_started_ = false;
-        return false;
-    }
-
     const std::string token = RandomToken();
     expected_path_ = "/" + token + ".bin";
     listen_socket_ = static_cast<std::uintptr_t>(listener);
     running_.store(true);
-    if (url) *url = "http://" + local_ip + ":" + std::to_string(port) + expected_path_;
+    if (url) *url = "http://" + std::string(local_ip) + ":" + std::to_string(port) + expected_path_;
     thread_ = std::thread(&LocalHttpServer::ServeLoop, this);
     return true;
 }

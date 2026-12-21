@@ -9,9 +9,8 @@
 namespace voicestick {
 
 // A minimal one-shot HTTP file server used to hand a firmware image to the
-// device over the local network. It binds an ephemeral port on INADDR_ANY and
-// serves exactly one file at a secret tokenized URL from the machine's first
-// non-loopback IPv4 address. Requests that do not carry the token are rejected.
+// device over the local network. Only listen on the selected LAN address.
+// Requests that do not carry the token are rejected.
 class LocalHttpServer {
 public:
     LocalHttpServer() = default;
@@ -22,7 +21,7 @@ public:
 
     // Loads |file_path| into memory, starts the background server and writes the
     // reachable URL to |url| (ASCII). Returns false and fills |error| on failure.
-    bool Start(const std::wstring& file_path, std::string* url, std::string* error);
+    bool Start(const std::wstring& file_path, const std::string& device_ip, std::string* url, std::string* error);
     void Stop();
 
     bool running() const { return running_.load(); }

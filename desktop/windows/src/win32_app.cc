@@ -2221,7 +2221,7 @@ void Win32App::StartWifiFirmwareUpdateFromManifest(const std::string& device_id,
             };
             firmware_update_dialog_->Show();
             firmware_update_dialog_->SetCancelEnabled(false);
-            std::thread([this, device_id, manifest] {
+            std::thread([this, device_id, manifest, device_ip = info.ip] {
                 std::string error;
                 FirmwareManifestClient client(FirmwareManifestClient::ManifestUrlForHardware(manifest.hardware));
                 auto image = client.DownloadOtaSync(manifest, error);
@@ -2231,7 +2231,7 @@ void Win32App::StartWifiFirmwareUpdateFromManifest(const std::string& device_id,
                     });
                     return;
                 }
-                DispatchToUi([this, device_id, manifest, image = std::move(*image)]() mutable {
+                DispatchToUi([this, device_id, manifest, device_ip, image = std::move(*image)]() mutable {
                     if (is_shutting_down_) return;
                     std::wstring temp_path;
                     if (!WriteTempFirmware(image, &temp_path)) {
@@ -2242,7 +2242,7 @@ void Win32App::StartWifiFirmwareUpdateFromManifest(const std::string& device_id,
                     auto server = std::make_unique<LocalHttpServer>();
                     std::string url;
                     std::string start_error;
-                    const bool started = server->Start(temp_path, &url, &start_error);
+                    const bool started = server->Start(temp_path, device_ip, &url, &start_error);
                     DeleteFileW(temp_path.c_str());
                     if (!started) {
                         if (firmware_update_dialog_) firmware_update_dialog_->Finish(false, start_error.empty() ? "无法启动本地 HTTP 文件服务。" : start_error);
@@ -2288,9 +2288,29 @@ void Win32App::StartWifiFirmwareUpdate(const std::string& device_id) {
     }
     const auto path = ChooseLocalFirmwareFile(hwnd_);
     if (!path) return;
+    if (!ble_central_) return;
+    ble_central_->WifiStatus(device_id, [this, device_id, path = *path](
+        bool ok, WifiStatusInfo info, std::string error) {
+        PostToUi([this, device_id, path, ok, info = std::move(info), error = std::move(error)] {
+            if (is_shutting_down_ || !coordinator_) return;
+            if (!ok || !info.connected || info.ip.empty()) {
+                const auto detail = !ok ? L"无法查询设备 WiFi 状态：" + Utf16(error)
+                                        : L"设备尚未获取 IP 地址，请先连接 WiFi。";
+                MessageBoxW(hwnd_, detail.c_str(), L"无法通过 WiFi 更新固件",
+                            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+                return;
+            }
+            if (firmware_update_dialog_ && IsWindowVisible(firmware_update_dialog_->hwnd())) return;
+            ServeLocalWifiFirmware(device_id, path, info.ip);
+        });
+    });
+}
+
+void Win32App::ServeLocalWifiFirmware(const std::string& device_id, const std::wstring& path,
+                                      const std::string& device_ip) {
     LocalFirmwareImage image;
     std::string error;
-    if (!ReadLocalFirmwareImage(*path, image, error)) {
+    if (!ReadLocalFirmwareImage(path, image, error)) {
         const auto detail = Utf16(error);
         MessageBoxW(hwnd_, detail.c_str(), L"无法读取固件文件",
                     MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
@@ -2327,7 +2347,7 @@ void Win32App::StartWifiFirmwareUpdate(const std::string& device_id) {
     auto server = std::make_unique<LocalHttpServer>();
     std::string url;
     std::string start_error;
-    const bool started = server->Start(temp_path, &url, &start_error);
+    const bool started = server->Start(temp_path, device_ip, &url, &start_error);
     // The server holds the image in memory; the temp file is no longer needed.
     DeleteFileW(temp_path.c_str());
     if (!started) {
