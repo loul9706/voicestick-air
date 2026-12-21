@@ -24,7 +24,6 @@
 #include "esp_heap_caps.h"
 #include "esp_pm.h"
 #include "esp_sleep.h"
-#include "esp_idf_version.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "iot_button.h"
@@ -3739,13 +3738,8 @@ static bool primary_woke_device(void)
 
 void app_main(void)
 {
-#if ESP_IDF_VERSION_MAJOR >= 6
     ESP_LOGI(TAG, "boot reset_reason=%d wakeup_causes=0x%" PRIx32,
              esp_reset_reason(), esp_sleep_get_wakeup_causes());
-#else
-    ESP_LOGI(TAG, "boot reset_reason=%d wakeup_cause=%d",
-             esp_reset_reason(), esp_sleep_get_wakeup_cause());
-#endif
 
     ESP_ERROR_CHECK(init_power_management());
     set_screen_stage(0);  /* hold 240MHz while the screen is active */

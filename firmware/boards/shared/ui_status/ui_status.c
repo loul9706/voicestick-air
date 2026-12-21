@@ -675,7 +675,7 @@ static void update_texts_locked(void)
     lv_obj_add_flag(s_timer_label, LV_OBJ_FLAG_HIDDEN);
     if (s_trans_viewport) {
         lv_obj_add_flag(s_trans_viewport, LV_OBJ_FLAG_HIDDEN);
-        lv_anim_del(s_trans_label, NULL);
+        lv_anim_del(s_trans_label, nullptr);
         lv_obj_set_y(s_trans_label, 0);
     }
     if (s_agent_icon_obj) lv_obj_add_flag(s_agent_icon_obj, LV_OBJ_FLAG_HIDDEN);
@@ -738,7 +738,7 @@ static void update_texts_locked(void)
         const int vh = s_compact ? 132 : 150;
         lv_obj_set_height(s_trans_viewport, vh);
         const int overflow = lv_obj_get_height(s_trans_label) - vh;
-        lv_anim_del(s_trans_label, NULL);
+        lv_anim_del(s_trans_label, nullptr);
         if (overflow > 4) {
             uint32_t dur = (uint32_t)overflow * 28u;
             if (dur < 2200) dur = 2200;
@@ -775,7 +775,7 @@ static void update_texts_locked(void)
         lv_obj_update_layout(s_confirm_label);
         const int content_h = lv_obj_get_height(s_confirm_label);
         const int overflow = content_h - vh;
-        lv_anim_del(s_confirm_label, NULL);
+        lv_anim_del(s_confirm_label, nullptr);
         if (overflow > 8) {
             uint32_t dur = (uint32_t)overflow * 25u;
             if (dur < 2500) dur = 2500;
@@ -926,7 +926,7 @@ static void apply_mode_locked(void)
             lv_obj_add_flag(s_confirm_card, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(s_confirm_draft_label, LV_OBJ_FLAG_HIDDEN);
             lv_obj_clear_flag(s_status_label, LV_OBJ_FLAG_HIDDEN);
-            lv_anim_del(s_confirm_label, NULL);
+            lv_anim_del(s_confirm_label, nullptr);
             lv_obj_set_y(s_confirm_label, 0);
         }
     }

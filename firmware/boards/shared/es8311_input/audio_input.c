@@ -5,7 +5,6 @@
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
-#include "esp_idf_version.h"
 
 #include "es8311_input_board.h"
 
@@ -131,17 +130,10 @@ static void deinit_codec(void)
 static void deinit_i2s(void)
 {
     if (s_rx_handle) {
-#if ESP_IDF_VERSION_MAJOR >= 6
         i2s_chan_info_t info;
         if (i2s_channel_get_info(s_rx_handle, &info) == ESP_OK && info.is_enabled) {
             i2s_channel_disable(s_rx_handle);
         }
-#else
-        esp_err_t err = i2s_channel_disable(s_rx_handle);
-        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
-            ESP_LOGW(TAG, "I2S disable failed: %s", esp_err_to_name(err));
-        }
-#endif
         i2s_del_channel(s_rx_handle);
         s_rx_handle = NULL;
     }
