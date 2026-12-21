@@ -24,6 +24,7 @@
 #include "esp_heap_caps.h"
 #include "esp_pm.h"
 #include "esp_sleep.h"
+#include "esp_idf_version.h"
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "iot_button.h"
@@ -1457,6 +1458,52 @@ static void handle_rpc_wifi_scan(bool has_id, double id_num)
     }
 }
 
+static void handle_rpc_wifi_saved(bool has_id, double id_num)
+{
+    if (!has_id) return;
+    if (!ensure_wifi_started()) {
+        send_rpc_error(true, id_num, "wifi_unavailable", "wifi not ready");
+        return;
+    }
+    char names[8][33];
+    const size_t count = wifi_manager_saved(names, 8);
+    cJSON *res = cJSON_CreateObject();
+    cJSON *networks = res ? cJSON_AddArrayToObject(res, "networks") : NULL;
+    if (networks) {
+        for (size_t i = 0; i < count; ++i) {
+            cJSON *item = cJSON_CreateObject();
+            if (!item || !cJSON_AddStringToObject(item, "ssid", names[i]) ||
+                !cJSON_AddItemToArray(networks, item)) {
+                cJSON_Delete(item);
+                networks = NULL;
+                break;
+            }
+        }
+    }
+    if (!networks) {
+        cJSON_Delete(res);
+        send_rpc_error(true, id_num, "wifi_unavailable", "out of memory");
+        return;
+    }
+    send_rpc_result(true, id_num, res);
+}
+
+static void handle_rpc_wifi_profile(bool has_id, double id_num, const cJSON *params, bool forget)
+{
+    if (!has_id) return;
+    const char *ssid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "ssid"));
+    if (!ensure_wifi_started()) {
+        send_rpc_error(true, id_num, "wifi_unavailable", "wifi not ready");
+        return;
+    }
+    esp_err_t err = wifi_manager_saved_action(ssid, forget);
+    if (err != ESP_OK) {
+        send_rpc_error(true, id_num, "wifi_profile_error", esp_err_to_name(err));
+        return;
+    }
+    send_rpc_result(true, id_num, cJSON_CreateObject());
+}
+
 static void handle_rpc_wifi_connect(bool has_id, double id_num, const cJSON *params)
 {
     if (!has_id) {
@@ -1795,6 +1842,10 @@ static void handle_control_rpc(const char *json)
         handle_rpc_wifi_status(has_id, id_num);
     } else if (strcmp(method, "wifi.scan") == 0) {
         handle_rpc_wifi_scan(has_id, id_num);
+    } else if (strcmp(method, "wifi.saved") == 0) {
+        handle_rpc_wifi_saved(has_id, id_num);
+    } else if (strcmp(method, "wifi.forget") == 0 || strcmp(method, "wifi.join_saved") == 0) {
+        handle_rpc_wifi_profile(has_id, id_num, params, strcmp(method, "wifi.forget") == 0);
     } else if (strcmp(method, "wifi.connect") == 0) {
         handle_rpc_wifi_connect(has_id, id_num, params);
     } else if (strcmp(method, "wifi.disconnect") == 0) {
@@ -2467,6 +2518,7 @@ static void agent_udp_task(void *arg)
     s_agent_udp_sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (s_agent_udp_sock < 0) {
         ESP_LOGE(TAG, "agent udp socket failed");
+        s_agent_udp_task_handle = NULL;
         vTaskDelete(NULL);
         return;
     }
@@ -2478,6 +2530,7 @@ static void agent_udp_task(void *arg)
         ESP_LOGE(TAG, "agent udp bind failed");
         close(s_agent_udp_sock);
         s_agent_udp_sock = -1;
+        s_agent_udp_task_handle = NULL;
         vTaskDelete(NULL);
         return;
     }
@@ -2490,9 +2543,12 @@ static void agent_udp_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(500));
     }
     agent_send_pending_query();
+    ESP_LOGI(TAG, "agent UDP ready, minimum free stack: %u bytes",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     int64_t last_pending_query_us = esp_timer_get_time();
 
-    uint8_t buf[1400];
+    /* Single UDP listener. Keep packet storage off its 4 KiB stack. */
+    static uint8_t buf[1400];
     while (true) {
         /* Poll our paired bridge with our device_id every 2.5 s. The bridge
          * answers only the matching device and unicasts to its address. */
@@ -2513,8 +2569,8 @@ static void agent_udp_task(void *arg)
                          (struct sockaddr *)&peer, &plen);
         if (n <= 0) continue;
         last_pending_query_us = esp_timer_get_time();
-        if (n >= 4 && memcmp(buf, "AIVS", 4) == 0 && buf[4] == 2) {
-            if (n < 8 || !s_agent_alert_active) continue;
+        if (n >= 8 && memcmp(buf, "AIVS", 4) == 0 && buf[4] == 2) {
+            if (!s_agent_alert_active) continue;
             const int chunk = buf[5];
             const int count = buf[6];
             if (count <= 0 || count > 8 || chunk < 0 || chunk >= count) continue;
@@ -3197,8 +3253,11 @@ static void app_event_task(void *arg)
             s_pairing_open = false;
             render_display_state();
             break;
-        case APP_EVENT_WIFI_CHANGED:
-            ui_status_set_wifi_connected(event.written != 0);
+        case APP_EVENT_WIFI_CHANGED: {
+            /* Forgetting another profile does not drop the active WiFi link. */
+            wifi_manager_status_t current;
+            wifi_manager_get_status(&current);
+            ui_status_set_wifi_connected(current.connected);
             if (event.json) {
                 (void)voice_ble_send_event("wifi.changed", now_timestamp_ms(), event.json);
                 if (event.written) {
@@ -3207,6 +3266,7 @@ static void app_event_task(void *arg)
                 cJSON_free(event.json);
             }
             break;
+        }
         case APP_EVENT_POWER_IRQ:
             board_power_events_rearm();
             /* fall through */
@@ -3684,8 +3744,13 @@ static bool primary_woke_device(void)
 
 void app_main(void)
 {
+#if ESP_IDF_VERSION_MAJOR >= 6
     ESP_LOGI(TAG, "boot reset_reason=%d wakeup_causes=0x%" PRIx32,
              esp_reset_reason(), esp_sleep_get_wakeup_causes());
+#else
+    ESP_LOGI(TAG, "boot reset_reason=%d wakeup_cause=%d",
+             esp_reset_reason(), esp_sleep_get_wakeup_cause());
+#endif
 
     ESP_ERROR_CHECK(init_power_management());
     set_screen_stage(0);  /* hold 240MHz while the screen is active */
@@ -3712,7 +3777,10 @@ void app_main(void)
     voice_ble_set_control_callback(ble_control_cb);
     voice_ble_set_ota_callback(ble_ota_cb);
     ESP_ERROR_CHECK(init_buttons());
-    xTaskCreate(agent_udp_task, "agent_udp", 4096, NULL, 4, &s_agent_udp_task_handle);
+    if (xTaskCreate(agent_udp_task, "agent_udp", 4096, NULL, 4,
+                    &s_agent_udp_task_handle) != pdPASS) {
+        ESP_LOGE(TAG, "cannot start agent UDP listener");
+    }
     xTaskCreate(agent_alarm_task, "agent_alarm", 3072, NULL, 3, &s_agent_alarm_task_handle);
 
     /* Hold the app on the boot screen until the boot animation AND boot sound

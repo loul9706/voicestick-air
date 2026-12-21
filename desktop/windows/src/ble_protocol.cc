@@ -587,11 +587,18 @@ std::string BleProtocol::RpcWifiStatus(std::uint32_t id) {
     return "{\"id\":" + std::to_string(id) + ",\"method\":\"wifi.status\"}";
 }
 
-std::string BleProtocol::RpcWifiScan(std::uint32_t id) {
+std::string BleProtocol::RpcWifiScan(std::uint32_t id, bool saved) {
+    if (saved) return "{\"id\":" + std::to_string(id) + ",\"method\":\"wifi.saved\"}";
     return "{\"id\":" + std::to_string(id) + ",\"method\":\"wifi.scan\"}";
 }
 
-std::string BleProtocol::RpcWifiConnect(std::uint32_t id, std::string_view ssid, std::string_view password) {
+std::string BleProtocol::RpcWifiConnect(std::uint32_t id, std::string_view ssid, std::string_view password,
+                                         WifiAction action) {
+    if (action != WifiAction::Connect) {
+        const char* method = action == WifiAction::Forget ? "wifi.forget" : "wifi.join_saved";
+        return "{\"id\":" + std::to_string(id) + ",\"method\":\"" + method +
+               "\",\"params\":{\"ssid\":\"" + JsonEscape(ssid) + "\"}}";
+    }
     return "{\"id\":" + std::to_string(id) + ",\"method\":\"wifi.connect\",\"params\":{\"ssid\":\"" +
            JsonEscape(ssid) + "\",\"password\":\"" + JsonEscape(password) + "\"}}";
 }

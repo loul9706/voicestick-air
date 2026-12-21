@@ -35,7 +35,8 @@ private:
     int Dp(int px) const;
 
     void InitListener();
-    void StartScan();
+    void StartScan(bool saved = false);
+    void ForgetSelected();
     void OnNetworks(bool ok, const std::vector<WifiNetwork>& networks, const std::string& error);
     void OnConnectResult(bool ok, const std::string& error);
     void OnDisconnectResult(bool ok, const std::string& error);
@@ -53,6 +54,9 @@ private:
     std::string device_id_;
 
     HWND status_label_ = nullptr;
+    HWND saved_button_ = nullptr;
+    HWND forget_button_ = nullptr;
+    bool showing_saved_ = false;
     HWND scan_button_ = nullptr;
     HWND network_list_ = nullptr;
     HWND ssid_label_ = nullptr;
@@ -72,6 +76,8 @@ private:
 
     static constexpr int kClientWidth = 460;
     static constexpr int kClientHeight = 380;
+    static constexpr UINT kSavedId = 206;
+    static constexpr UINT kForgetId = 207;
     static constexpr UINT kScanId = 201;
     static constexpr UINT kConnectId = 202;
     static constexpr UINT kDisconnectId = 203;

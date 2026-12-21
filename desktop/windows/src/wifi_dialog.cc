@@ -111,15 +111,20 @@ void WifiDialog::InitListener() {
     });
 }
 
-void WifiDialog::StartScan() {
+void WifiDialog::StartScan(bool saved) {
     if (scanning_) return;
     scanning_ = true;
+    showing_saved_ = saved;
+    EnableWindow(saved_button_, FALSE);
+    EnableWindow(forget_button_, FALSE);
+    SetText(password_edit_, L"");
     EnableWindow(scan_button_, FALSE);
-    SetText(status_label_, L"正在扫描附近网络…");
+    SetText(status_label_, saved ? L"正在读取设备保存的网络…" : L"正在扫描附近网络…");
     SendMessageW(network_list_, LB_RESETCONTENT, 0, 0);
     networks_.clear();
     if (!ble_) {
         scanning_ = false;
+        EnableWindow(saved_button_, TRUE);
         EnableWindow(scan_button_, TRUE);
         SetText(status_label_, L"蓝牙未就绪，无法扫描。");
         return;
@@ -127,7 +132,7 @@ void WifiDialog::StartScan() {
     std::weak_ptr<WifiDialog> weak = weak_from_this();
     ble_->WifiScan(device_id_, [weak](bool ok, std::vector<WifiNetwork> nets, std::string error) {
         if (auto self = weak.lock()) self->OnNetworks(ok, nets, error);
-    });
+    }, saved);
 }
 
 void WifiDialog::OnNetworks(bool ok, const std::vector<WifiNetwork>& networks, const std::string& error) {
@@ -135,18 +140,25 @@ void WifiDialog::OnNetworks(bool ok, const std::vector<WifiNetwork>& networks, c
     scanning_ = false;
     EnableWindow(scan_button_, TRUE);
     SendMessageW(network_list_, LB_RESETCONTENT, 0, 0);
+    EnableWindow(saved_button_, TRUE);
     networks_ = networks;
     for (const auto& network : networks_) {
         std::wstring line = Utf16(network.ssid);
         if (line.empty()) line = L"(未命名网络)";
-        line += L"    ";
-        line += std::to_wstring(network.rssi);
-        line += L" dBm";
-        if (network.secure) line += L"    加密";
+        if (!showing_saved_) {
+            line += L"    " + std::to_wstring(network.rssi) + L" dBm";
+            if (network.secure) line += L"    加密";
+        }
         SendMessageW(network_list_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(line.c_str()));
     }
     if (!ok) {
-        SetText(status_label_, L"扫描失败：" + Utf16(error));
+        if (showing_saved_ && error == "unknown method")
+            SetText(status_label_, L"当前固件不支持多网络管理，请先升级设备固件。");
+        else
+            SetText(status_label_, L"读取失败：" + Utf16(error));
+    } else if (showing_saved_) {
+        SetText(status_label_, networks_.empty() ? L"设备还没有保存网络。" :
+            L"已保存网络（最多 8 个）。选择后可留空密码连接，或输入新密码更新。");
     } else if (networks_.empty()) {
         SetText(status_label_, L"未发现可用网络，请靠近路由器后重试。");
     } else {
@@ -158,7 +170,26 @@ void WifiDialog::OnNetworkSelectionChanged() {
     const int index = static_cast<int>(SendMessageW(network_list_, LB_GETCURSEL, 0, 0));
     if (index < 0 || static_cast<std::size_t>(index) >= networks_.size()) return;
     SetText(ssid_edit_, Utf16(networks_[static_cast<std::size_t>(index)].ssid));
+    SetText(password_edit_, L"");
+    EnableWindow(forget_button_, showing_saved_);
     SetFocus(password_edit_);
+}
+
+void WifiDialog::ForgetSelected() {
+    const auto index = SendMessageW(network_list_, LB_GETCURSEL, 0, 0);
+    if (!ble_ || !showing_saved_ || index < 0 || static_cast<size_t>(index) >= networks_.size()) return;
+    const auto ssid = networks_[index].ssid;
+    std::wstring message = L"从设备忘记“" + Utf16(ssid) + L"”？若正在使用该网络，设备会断开并尝试其他已保存网络。";
+    if (MessageBoxW(hwnd_, message.c_str(), L"忘记网络", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return;
+    if (!ble_ || !hwnd_) return;
+    EnableWindow(forget_button_, FALSE);
+    std::weak_ptr<WifiDialog> weak = weak_from_this();
+    ble_->WifiConnect(device_id_, ssid, {}, [weak](bool ok, std::string error) {
+        if (auto self = weak.lock(); self && self->hwnd_ && !ok) {
+            self->SetText(self->status_label_, L"忘记失败：" + Utf16(error));
+            EnableWindow(self->forget_button_, TRUE);
+        }
+    }, WifiAction::Forget);
 }
 
 void WifiDialog::ConnectSelected() {
@@ -176,10 +207,13 @@ void WifiDialog::ConnectSelected() {
     EnableWindow(connect_button_, FALSE);
     SetText(status_label_, L"正在连接 " + ssid + L"…");
     std::weak_ptr<WifiDialog> weak = weak_from_this();
+    const auto index = SendMessageW(network_list_, LB_GETCURSEL, 0, 0);
+    const bool reuse = showing_saved_ && password.empty() && index >= 0 &&
+        static_cast<size_t>(index) < networks_.size() && networks_[index].ssid == Utf8(ssid);
     ble_->WifiConnect(device_id_, Utf8(ssid), Utf8(password),
                       [weak](bool ok, std::string error) {
                           if (auto self = weak.lock()) self->OnConnectResult(ok, error);
-                      });
+                      }, reuse ? WifiAction::JoinSaved : WifiAction::Connect);
 }
 
 void WifiDialog::OnConnectResult(bool ok, const std::string& error) {
@@ -212,7 +246,12 @@ void WifiDialog::OnDisconnectResult(bool ok, const std::string& error) {
 void WifiDialog::ApplyWifiEvent(const WifiEvent& event) {
     if (!hwnd_) return;
     const std::wstring ssid = Utf16(event.ssid);
-    if (event.state == "connecting") {
+    if (event.state == "forgotten") {
+        SetText(ssid_edit_, L"");
+        StartScan(true);
+    } else if (event.state == "save_failed") {
+        SetText(status_label_, L"设备未能写入网络配置，请重试。");
+    } else if (event.state == "connecting") {
         SetText(status_label_, ssid.empty() ? L"正在连接…" : L"正在连接 " + ssid + L"…");
         UpdateConnectionUi(L"connecting");
     } else if (event.state == "connected") {
@@ -279,6 +318,12 @@ INT_PTR WifiDialog::HandleMessage(UINT message, WPARAM w_param, LPARAM l_param) 
     switch (message) {
     case WM_COMMAND:
         switch (LOWORD(w_param)) {
+        case kSavedId:
+            StartScan(true);
+            return TRUE;
+        case kForgetId:
+            ForgetSelected();
+            return TRUE;
         case kScanId:
             StartScan();
             return TRUE;
@@ -386,6 +431,13 @@ void WifiDialog::BuildUi() {
                                             Dp(20), Dp(58), Dp(100), Dp(28), hwnd_,
                                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(kScanId)),
                                             instance_, nullptr));
+    saved_button_ = remember(CreateWindowExW(0, L"BUTTON", L"已保存网络",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, Dp(135), Dp(58), Dp(112), Dp(28), hwnd_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kSavedId)), instance_, nullptr));
+    forget_button_ = remember(CreateWindowExW(0, L"BUTTON", L"忘记所选网络",
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, Dp(308), Dp(58), Dp(132), Dp(28), hwnd_,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kForgetId)), instance_, nullptr));
+    EnableWindow(forget_button_, FALSE);
     network_list_ = remember(CreateWindowExW(0, L"LISTBOX", L"",
                                              WS_CHILD | WS_VISIBLE | WS_BORDER | WS_VSCROLL |
                                                  LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
@@ -431,6 +483,8 @@ void WifiDialog::DestroyControls() {
     }
     all_controls_.clear();
     status_label_ = nullptr;
+    saved_button_ = nullptr;
+    forget_button_ = nullptr;
     scan_button_ = nullptr;
     network_list_ = nullptr;
     ssid_label_ = nullptr;

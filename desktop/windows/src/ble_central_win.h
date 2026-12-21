@@ -71,11 +71,13 @@ public:
     void Shutdown() override;
 
     void WifiScan(const std::string& device_id,
-                  std::function<void(bool, std::vector<WifiNetwork>, std::string)> completion) override;
+                  std::function<void(bool, std::vector<WifiNetwork>, std::string)> completion,
+                  bool saved = false) override;
     void WifiConnect(const std::string& device_id,
                      const std::string& ssid,
                      const std::string& password,
-                     std::function<void(bool, std::string)> completion) override;
+                     std::function<void(bool, std::string)> completion,
+                     WifiAction action = WifiAction::Connect) override;
     void WifiDisconnect(const std::string& device_id,
                         std::function<void(bool, std::string)> completion) override;
     void WifiStatus(const std::string& device_id,

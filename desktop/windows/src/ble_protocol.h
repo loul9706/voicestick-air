@@ -12,6 +12,8 @@
 
 namespace voicestick {
 
+enum class WifiAction { Connect, JoinSaved, Forget };
+
 struct AudioStreamFrame {
     std::uint16_t stream_id = 0;
     std::uint8_t flags = 0;
@@ -228,8 +230,9 @@ public:
     static std::string RpcNopWindow(std::uint32_t id, unsigned interval_ms, unsigned lease_ms);
     static std::string RpcDisplaySet(std::uint32_t id, std::string_view scene, std::string_view text, std::string_view output = {}, bool supports_breathe = false);
     static std::string RpcWifiStatus(std::uint32_t id);
-    static std::string RpcWifiScan(std::uint32_t id);
-    static std::string RpcWifiConnect(std::uint32_t id, std::string_view ssid, std::string_view password);
+    static std::string RpcWifiScan(std::uint32_t id, bool saved = false);
+    static std::string RpcWifiConnect(std::uint32_t id, std::string_view ssid, std::string_view password,
+                                      WifiAction action = WifiAction::Connect);
     static std::string RpcWifiDisconnect(std::uint32_t id);
     static std::string RpcWifiOtaStart(std::uint32_t id, std::string_view url, std::string_view sha256, std::uint32_t size);
     static ByteVector LegacyGetDeviceInfoPayload();

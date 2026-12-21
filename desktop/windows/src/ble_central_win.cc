@@ -2250,7 +2250,8 @@ void BleCentralWin::FinishFirmwareUpdate(std::shared_ptr<FirmwareUpdateSession> 
 
 void BleCentralWin::WifiScan(
     const std::string& device_id,
-    std::function<void(bool, std::vector<WifiNetwork>, std::string)> completion) {
+    std::function<void(bool, std::vector<WifiNetwork>, std::string)> completion,
+    bool saved) {
     std::shared_ptr<DeviceSession> session;
     {
         std::lock_guard lock(mutex_);
@@ -2259,7 +2260,7 @@ void BleCentralWin::WifiScan(
     }
     SendRpc(
         device_id, session,
-        [](std::uint32_t id) { return BleProtocol::RpcWifiScan(id); },
+        [saved](std::uint32_t id) { return BleProtocol::RpcWifiScan(id, saved); },
         [completion = std::move(completion)](std::optional<ControlRpcResponse> response) mutable {
             if (!completion) return;
             if (!response || response->is_error) {
@@ -2300,7 +2301,8 @@ void BleCentralWin::WifiScan(
 void BleCentralWin::WifiConnect(const std::string& device_id,
                                 const std::string& ssid,
                                 const std::string& password,
-                                std::function<void(bool, std::string)> completion) {
+                                std::function<void(bool, std::string)> completion,
+                                WifiAction action) {
     std::shared_ptr<DeviceSession> session;
     {
         std::lock_guard lock(mutex_);
@@ -2309,8 +2311,8 @@ void BleCentralWin::WifiConnect(const std::string& device_id,
     }
     SendRpc(
         device_id, session,
-        [ssid, password](std::uint32_t id) {
-            return BleProtocol::RpcWifiConnect(id, ssid, password);
+        [ssid, password, action](std::uint32_t id) {
+            return BleProtocol::RpcWifiConnect(id, ssid, password, action);
         },
         [completion = std::move(completion)](std::optional<ControlRpcResponse> response) mutable {
             if (!completion) return;

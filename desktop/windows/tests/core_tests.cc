@@ -1,4 +1,5 @@
 #include "../../shared/tests/audio_input_stream_test.h"
+#include "../../../firmware/components/wifi_manager/wifi_profiles.h"
 #include "../../shared/tests/button_gesture_detector_test.h"
 #include "../../shared/tests/control_write_queue_test.h"
 #include "asr_protocol.h"
@@ -432,6 +433,42 @@ void TestBatteryAndControlEventsV2() {
     assert((ui.battery_status_by_device_id.at("C3D8") == DeviceBatteryStatus{0, false, false}));
 }
 
+void TestSavedWifiProfiles() {
+    wifi_profiles_t profiles{};
+    const wifi_profile_t home{"Home", "first"};
+    const wifi_profile_t work{"Office", "work"};
+    const wifi_profile_t hotspot{"Hotspot", "mobile"};
+    int8_t signals[WIFI_PROFILE_LIMIT] = {-35, -70, -50};
+    assert(wifi_profiles_valid(&profiles));
+    assert(wifi_profiles_next(&profiles, 0, signals) == -1);
+    assert(wifi_profiles_remember(&profiles, &home));
+    assert(!wifi_profiles_remember(&profiles, &home));
+    assert(wifi_profiles_remember(&profiles, &work));
+    assert(wifi_profiles_remember(&profiles, &hotspot));
+    assert(wifi_profiles_next(&profiles, 0, signals) == 0);
+    assert(wifi_profiles_next(&profiles, 1, signals) == 2);
+    assert(wifi_profiles_next(&profiles, 5, signals) == 1);
+    assert(wifi_profiles_next(&profiles, 7, signals) == -1);
+    const wifi_profile_t updated{"Home", "updated"};
+    assert(wifi_profiles_remember(&profiles, &updated));
+    assert(profiles.count == 3 && std::string(profiles.entries[0].password) == "updated");
+    assert(wifi_profiles_remove(&profiles, "Office"));
+    assert(!wifi_profiles_remove(&profiles, "Office"));
+    assert(profiles.count == 2 && profiles.entries[2].password[0] == 0);
+    for (int i = 0; i < WIFI_PROFILE_LIMIT; ++i) {
+        wifi_profile_t ap{"A", ""};
+        ap.ssid[0] += static_cast<char>(i);
+        assert(wifi_profiles_remember(&profiles, &ap));
+    }
+    assert(profiles.count == WIFI_PROFILE_LIMIT && wifi_profiles_valid(&profiles));
+    assert(wifi_profiles_find(&profiles, "Home") == -1);
+    assert(wifi_profiles_find(&profiles, "A") == WIFI_PROFILE_LIMIT - 1);
+    profiles.entries[1] = profiles.entries[0];
+    assert(!wifi_profiles_valid(&profiles));
+    profiles.count = WIFI_PROFILE_LIMIT + 1;
+    assert(!wifi_profiles_valid(&profiles));
+}
+
 void TestWifiControlMessagesV2() {
     // wifi.changed event: connected.
     auto changed = BleProtocol::ParseControlMessage(
@@ -473,6 +510,12 @@ void TestWifiControlMessagesV2() {
     assert(scan->rpc_response.result_json.find("Office") != std::string::npos);
 
     // Builder sanity checks.
+    const std::string saved = R"({"id":1,"method":"wifi.saved"})";
+    const std::string join = R"({"id":2,"method":"wifi.join_saved","params":{"ssid":"A\"B"}})";
+    const std::string forget = R"({"id":3,"method":"wifi.forget","params":{"ssid":"Office"}})";
+    assert(BleProtocol::RpcWifiScan(1, true) == saved);
+    assert(BleProtocol::RpcWifiConnect(2, "A\"B", "secret", WifiAction::JoinSaved) == join);
+    assert(BleProtocol::RpcWifiConnect(3, "Office", "secret", WifiAction::Forget) == forget);
     const std::string connect = BleProtocol::RpcWifiConnect(3, "Office", "secret");
     assert(connect.find("wifi.connect") != std::string::npos);
     assert(connect.find("Office") != std::string::npos);
@@ -1610,6 +1653,7 @@ int main() {
     _set_error_mode(_OUT_TO_STDERR);
     TestDeviceIds();
     TestBatteryAndControlEventsV2();
+    TestSavedWifiProfiles();
     TestWifiControlMessagesV2();
     TestStreamFramesAndShakeDetector();
     TestOggMuxer();

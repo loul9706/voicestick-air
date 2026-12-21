@@ -25,8 +25,8 @@ typedef struct {
     int8_t rssi;
 } wifi_manager_status_t;
 
-/* Event states: "connecting" | "connected" | "failed" | "disconnected".
- * error_code is only meaningful for "failed" and may be NULL otherwise. */
+/* States: connecting, connected, failed, disconnected, forgotten, save_failed.
+ * error_code is meaningful for failed and save_failed. */
 typedef void (*wifi_manager_event_cb_t)(const char *state, const char *ssid,
                                         const char *ip, const char *error_code);
 
@@ -37,6 +37,8 @@ bool wifi_manager_ready(void);
 esp_err_t wifi_manager_set_low_latency(bool enable);
 esp_err_t wifi_manager_scan(wifi_scan_entry_t *out, size_t max, size_t *count);
 esp_err_t wifi_manager_connect(const char *ssid, const char *password);
+size_t wifi_manager_saved(char (*names)[33], size_t capacity);
+esp_err_t wifi_manager_saved_action(const char *ssid, bool forget);
 esp_err_t wifi_manager_disconnect(void);
 void wifi_manager_get_status(wifi_manager_status_t *out);
 void wifi_manager_set_event_callback(wifi_manager_event_cb_t cb);

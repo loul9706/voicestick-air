@@ -811,6 +811,26 @@ In **normal mode**, holding the primary button enters a temporary wheel mode: th
 samples the IMU locally, calibrates (screen hint "滚轮模式：校准中，请保持不动"), then converts
 forward/back tilt into wheel notches ("滚轮模式：倾斜滚动"). Releasing exits.
 
+### Saved Wi-Fi networks (StickS3, fork 0.6.50)
+
+These optional methods use the existing BLE control channel. A client receiving
+`unsupported` can keep using `wifi.scan`, `wifi.connect` and `wifi.disconnect`.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `wifi.saved` | none | `{"networks":[{"ssid":"Home"}]}` in most recently connected order. No passwords. |
+| `wifi.join_saved` | `{"ssid":"Home"}` | `{}` when queued. Watch `wifi.changed` for the connection result. |
+| `wifi.forget` | `{"ssid":"Home"}` | `{}` when queued. Wait for `wifi.changed` with state `forgotten` or `save_failed`. |
+
+The first boot imports the previous station profile. A successful IP assignment
+adds or updates the profile for that SSID. A ninth distinct network replaces
+the least recently used entry. A storage error emits `save_failed` without
+discarding the active connection. Forgetting an active network lets the device
+try the remaining profiles. Manual disconnect pauses automatic retries until
+the next connection request or reboot. Reconnection first tries the last network,
+then prioritizes visible untried saved networks by signal strength. The device
+does not roam while connected.
+
 ### Extended RPC methods (current firmware)
 
 | Method | Params | Result |

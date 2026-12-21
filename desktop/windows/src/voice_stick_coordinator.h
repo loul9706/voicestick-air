@@ -119,13 +119,15 @@ public:
     // the test fake) keep compiling; real transports that support WiFi override
     // them.
     virtual void WifiScan(const std::string& device_id,
-                          std::function<void(bool, std::vector<WifiNetwork>, std::string)> completion) {
+                          std::function<void(bool, std::vector<WifiNetwork>, std::string)> completion,
+                          bool saved = false) {
         if (completion) completion(false, {}, "该设备不支持 WiFi 扫描。");
     }
     virtual void WifiConnect(const std::string& device_id,
                              const std::string& ssid,
                              const std::string& password,
-                             std::function<void(bool, std::string)> completion) {
+                             std::function<void(bool, std::string)> completion,
+                             WifiAction action = WifiAction::Connect) {
         if (completion) completion(false, "该设备不支持 WiFi 配网。");
     }
     virtual void WifiDisconnect(const std::string& device_id,

@@ -10,6 +10,7 @@
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
 #include "esp_log.h"
+#include "esp_idf_version.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
@@ -195,10 +196,17 @@ static void deinit_output(void)
         s_ctrl_if = NULL;
     }
     if (s_tx_handle) {
+#if ESP_IDF_VERSION_MAJOR >= 6
         i2s_chan_info_t info;
         if (i2s_channel_get_info(s_tx_handle, &info) == ESP_OK && info.is_enabled) {
             i2s_channel_disable(s_tx_handle);
         }
+#else
+        esp_err_t err = i2s_channel_disable(s_tx_handle);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGW(TAG, "I2S disable failed: %s", esp_err_to_name(err));
+        }
+#endif
         i2s_del_channel(s_tx_handle);
         s_tx_handle = NULL;
     }
