@@ -16,6 +16,7 @@
 #include "opus.h"
 
 #include "audio_input.h"
+#include "board.h"
 #include "voice_ble.h"
 
 static const char *TAG = "audio_pipeline";
@@ -51,9 +52,9 @@ static atomic_bool s_running;
 static bool s_initialized;
 static uint16_t s_stream_id;
 static atomic_uint_least32_t s_seq;
-static TaskHandle_t s_audio_task;
-static bool s_audio_task_ext;
-static TaskHandle_t s_tx_task;
+/* The TX task owns cleanup after the last microphone read completes. */
+static atomic_bool s_audio_active;
+static atomic_bool s_tx_active;
 static QueueHandle_t s_tx_queue;
 
 /* Per-capture resources: created on start, destroyed on stop. */
@@ -66,7 +67,7 @@ static uint32_t now_timestamp_ms(void)
 
 static bool tasks_exited(void)
 {
-    return s_audio_task == NULL && s_tx_task == NULL;
+    return !atomic_load(&s_audio_active) && !atomic_load(&s_tx_active);
 }
 
 static esp_err_t wait_for_tasks_to_exit(TickType_t timeout_ticks)
@@ -74,8 +75,8 @@ static esp_err_t wait_for_tasks_to_exit(TickType_t timeout_ticks)
     TickType_t deadline = xTaskGetTickCount() + timeout_ticks;
     while (!tasks_exited()) {
         if (xTaskGetTickCount() >= deadline) {
-            ESP_LOGW(TAG, "tasks still exiting: audio=%p tx=%p",
-                     s_audio_task, s_tx_task);
+            ESP_LOGW(TAG, "tasks still exiting: audio=%d tx=%d",
+                     atomic_load(&s_audio_active), atomic_load(&s_tx_active));
             return ESP_ERR_TIMEOUT;
         }
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -132,7 +133,6 @@ static void enqueue_packet(const audio_packet_t *pkt, uint32_t *dropped)
 
 static void audio_task(void *arg)
 {
-    (void)arg;
     int16_t mono[AUDIO_FRAME_SAMPLES];
     uint8_t opus_buf[OPUS_MAX_PACKET_SIZE];
     uint32_t enqueued = 0;
@@ -179,8 +179,8 @@ static void audio_task(void *arg)
 
     ESP_LOGI(TAG, "audio task exit: enqueued=%" PRIu32 " overflow_drops=%" PRIu32,
              enqueued, dropped);
-    s_audio_task = NULL;
-    if (s_audio_task_ext) {
+    atomic_store(&s_audio_active, false);
+    if (arg != NULL && *(const bool *)arg) {
         vTaskDeleteWithCaps(NULL);
     } else {
         vTaskDelete(NULL);
@@ -249,11 +249,11 @@ static void tx_task(void *arg)
 
     ESP_LOGI(TAG, "tx task exit: sent=%" PRIu32 " dropped=%" PRIu32, sent, tx_dropped);
 
-    while (s_audio_task != NULL) {
+    while (atomic_load(&s_audio_active)) {
         vTaskDelay(pdMS_TO_TICKS(10));
     }
     deinit_session_resources();
-    s_tx_task = NULL;
+    atomic_store(&s_tx_active, false);
     vTaskDelete(NULL);
 }
 
@@ -280,6 +280,12 @@ esp_err_t audio_pipeline_start(uint16_t stream_id, uint32_t initial_seq)
     ESP_RETURN_ON_ERROR(wait_for_tasks_to_exit(pdMS_TO_TICKS(TASK_EXIT_WAIT_MS)),
                         TAG, "wait previous capture exit");
 
+    /* ES8311 playback reconfigures the shared codec. Finish the cue before
+     * opening the ADC. Never close and reopen it underneath audio_input_read. */
+    const esp_err_t cue_err = board_speaker_play_record_start();
+    if (cue_err != ESP_OK && cue_err != ESP_ERR_NOT_SUPPORTED) {
+        ESP_LOGW(TAG, "record start cue failed: %s", esp_err_to_name(cue_err));
+    }
     ESP_RETURN_ON_ERROR(audio_input_open(), TAG, "audio input open");
     esp_err_t err = init_opus();
     if (err != ESP_OK) {
@@ -304,11 +310,12 @@ esp_err_t audio_pipeline_start(uint16_t stream_id, uint32_t initial_seq)
     };
     (void)xQueueSend(s_tx_queue, &start_pkt, 0);
 
+    atomic_store(&s_tx_active, true);
     BaseType_t ok = xTaskCreatePinnedToCore(tx_task, "audio_tx", 4096,
-                                            NULL, 6, &s_tx_task, 0);
+                                            NULL, 6, NULL, 0);
     if (ok != pdPASS) {
         atomic_store(&s_running, false);
-        s_tx_task = NULL;
+        atomic_store(&s_tx_active, false);
         deinit_session_resources();
         return ESP_ERR_NO_MEM;
     }
@@ -320,24 +327,25 @@ esp_err_t audio_pipeline_start(uint16_t stream_id, uint32_t initial_seq)
     ESP_LOGI(TAG, "audio task create: free_heap=%u internal_largest=%u",
              (unsigned)esp_get_free_heap_size(),
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
-    s_audio_task_ext = false;
+    atomic_store(&s_audio_active, true);
+    /* Pass the allocation kind at creation, before the other core can run. */
+    static bool external_stack = true;
     ok = xTaskCreatePinnedToCoreWithCaps(audio_task, "audio_pipeline", AUDIO_TASK_STACK,
-                                         NULL, 5, &s_audio_task, AUDIO_TASK_CORE,
+                                         &external_stack, 5, NULL, AUDIO_TASK_CORE,
                                          MALLOC_CAP_SPIRAM);
     if (ok == pdPASS) {
-        s_audio_task_ext = true;
         ESP_LOGI(TAG, "audio task started stack=%u (PSRAM)", (unsigned)AUDIO_TASK_STACK);
     } else {
         ESP_LOGW(TAG, "audio task PSRAM stack failed; trying internal %u", (unsigned)AUDIO_TASK_STACK);
         ok = xTaskCreatePinnedToCore(audio_task, "audio_pipeline", AUDIO_TASK_STACK,
-                                     NULL, 5, &s_audio_task, AUDIO_TASK_CORE);
+                                     NULL, 5, NULL, AUDIO_TASK_CORE);
         if (ok == pdPASS) {
             ESP_LOGI(TAG, "audio task started stack=%u (internal)", (unsigned)AUDIO_TASK_STACK);
         }
     }
     if (ok != pdPASS) {
         atomic_store(&s_running, false);
-        s_audio_task = NULL;
+        atomic_store(&s_audio_active, false);
         audio_packet_t end_pkt = {
             .stream_id = s_stream_id,
             .seq = atomic_fetch_add(&s_seq, 1),
@@ -353,21 +361,18 @@ esp_err_t audio_pipeline_start(uint16_t stream_id, uint32_t initial_seq)
     return ESP_OK;
 }
 
-esp_err_t audio_pipeline_stop(bool wait_for_exit)
+esp_err_t audio_pipeline_stop(void)
 {
     if (atomic_load(&s_running)) {
         atomic_store(&s_running, false);
         ESP_LOGI(TAG, "stop stream=%u", s_stream_id);
     }
-    if (wait_for_exit) {
-        return wait_for_tasks_to_exit(pdMS_TO_TICKS(TASK_EXIT_WAIT_MS));
-    }
-    return ESP_OK;
+    return wait_for_tasks_to_exit(pdMS_TO_TICKS(TASK_EXIT_WAIT_MS));
 }
 
 bool audio_pipeline_is_running(void)
 {
-    return atomic_load(&s_running);
+    return atomic_load(&s_running) || !tasks_exited();
 }
 
 uint16_t audio_pipeline_stream_id(void)
@@ -378,12 +383,4 @@ uint16_t audio_pipeline_stream_id(void)
 uint32_t audio_pipeline_next_seq(void)
 {
     return atomic_load(&s_seq);
-}
-
-esp_err_t audio_pipeline_reopen_input(void)
-{
-    /* After a record-start cue reconfigured the shared ES8311 for DAC output,
-     * re-open the ADC side so the running capture task gets microphone data again. */
-    audio_input_close();
-    return audio_input_open();
 }

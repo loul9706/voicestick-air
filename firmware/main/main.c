@@ -703,28 +703,23 @@ static bool start_audio_capture(void)
     if (s_audio_stream.local_display_feedback) {
         ui_status_set_recording(s_audio_stream.stream_id);
     }
-    /* Recording is already running here, so the cue no longer delays the
-     * state transition. Its DAC setup resets the shared ES8311 ADC path, so
-     * re-open the input side afterwards before returning. */
-    const esp_err_t cue_err = board_speaker_play_record_start();
-    if (cue_err != ESP_OK) {
-        ESP_LOGW(TAG, "record start cue failed: %s", esp_err_to_name(cue_err));
-    }
-    const esp_err_t reopen_err = audio_pipeline_reopen_input();
-    if (reopen_err != ESP_OK) {
-        ESP_LOGW(TAG, "reopen audio input after cue failed: %s", esp_err_to_name(reopen_err));
-    }
     return true;
 }
 
-static void stop_audio_capture(bool wait_for_exit)
+static void stop_audio_capture(void)
 {
     if (!s_audio_stream.capturing) {
         return;
     }
     s_audio_stream.capturing = false;
-    (void)audio_pipeline_stop(wait_for_exit);
-    (void)board_speaker_play_record_stop();
+    /* The speaker shares the codec with the microphone. Skip the cue if
+     * the capture or TX task is still draining after the bounded wait. */
+    if (audio_pipeline_stop() == ESP_OK) {
+        const esp_err_t err = board_speaker_play_record_stop();
+        if (err != ESP_OK && err != ESP_ERR_NOT_SUPPORTED) {
+            ESP_LOGW(TAG, "record stop cue failed: %s", esp_err_to_name(err));
+        }
+    }
     s_audio_stream.seq = audio_pipeline_next_seq();
     release_recording_pm_locks();
     start_fast_downlink_window();
@@ -760,7 +755,7 @@ static void close_all_streams(bool emit_closed, const char *reason)
 {
     if (s_audio_stream.active) {
         const uint16_t id = s_audio_stream.stream_id;
-        stop_audio_capture(true);
+        stop_audio_capture();
         s_audio_stream.active = false;
         if (emit_closed && reason) {
             emit_stream_closed(id, reason);
@@ -1240,7 +1235,7 @@ static void handle_rpc_stream_stop(bool has_id, double id_num, const cJSON *para
         return;
     }
     if (s_audio_stream.active && s_audio_stream.stream_id == id) {
-        stop_audio_capture(true);
+        stop_audio_capture();
         s_audio_stream.active = false;
         ESP_LOGI(TAG, "stream.stop audio_in id=%u", id);
         send_rpc_result(has_id, id_num, cJSON_CreateObject());
@@ -1766,7 +1761,7 @@ static void handle_control_rpc(const char *json)
         } else if (s_ota_updating) {
             send_rpc_error(has_id, id_num, "busy", "ota is updating");
         } else if (s_audio_stream.capturing) {
-            stop_audio_capture(false);
+            stop_audio_capture();
             send_rpc_result(has_id, id_num, cJSON_CreateObject());
         } else if (start_audio_capture()) {
             send_rpc_result(has_id, id_num, cJSON_CreateObject());
